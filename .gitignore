@@ -1,0 +1,14 @@
+node_modules/
+package-lock.json
+data/
+*.log
+.env
+.env.*
+sessions.json
+browser-session-*.enc
+browser-state-*.json
+screenshots/
+*-login-test.png
+*.tmp
+.DS_Store
+public/capture-extension.zip

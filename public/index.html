@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>秒杀调度台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main id="app">
+    <section id="loginView" class="login-shell">
+      <form id="loginForm" class="login-card">
+        <div class="brand-mark" aria-hidden="true">S</div>
+        <p class="eyebrow">PRIVATE SCHEDULER</p>
+        <h1>秒杀调度台</h1>
+        <p class="muted">单账号 · 北京时间触发 · 人工支付</p>
+        <label for="password">管理密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+        <p id="loginError" class="error" role="alert"></p>
+        <button class="primary full" type="submit">进入调度台</button>
+      </form>
+    </section>
+
+    <section id="dashboard" hidden>
+      <header class="topbar">
+        <a class="brand" href="/"><span class="brand-mark small" aria-hidden="true">S</span><span>秒杀调度台</span></a>
+        <div class="top-actions">
+          <span id="clock" class="clock"></span>
+          <button id="syncButton" class="ghost" type="button">校准时间</button>
+          <button id="logoutButton" class="ghost" type="button">退出</button>
+        </div>
+      </header>
+
+      <div class="page">
+        <div class="page-heading">
+          <div><p class="eyebrow">CONTROL PANEL</p><h1>把准备做在前面。</h1><p class="muted">到点只发送配置好的请求，不自动支付，不批量抢购。</p></div>
+          <span id="serviceBadge" class="badge">检查中</span>
+        </div>
+
+        <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+        <div class="stats">
+          <article class="stat"><span>待执行</span><strong id="pendingCount">0</strong><small>每个账号同时仅一个任务</small></article>
+          <article class="stat"><span>当前状态</span><strong id="serviceState" class="state-text">就绪</strong><small id="timeSyncText">系统时间已同步</small></article>
+          <article class="stat"><span>运行方式</span><strong class="state-text">单次触发</strong><small>失败仅限网络异常有限重试</small></article>
+        </div>
+
+        <div class="layout">
+          <section class="panel form-panel">
+            <div class="panel-heading"><div><h2>创建抢购任务</h2><p>时间按北京时间（UTC+8）解释。</p></div><span class="step">01</span></div>
+            <form id="taskForm">
+              <label for="taskName">任务名称</label>
+              <input id="taskName" maxlength="60" value="云服务器 38 元秒杀" required>
+
+              <label for="fireDate">抢购日期</label>
+              <input id="fireDate" type="date" required>
+              <label for="fireSession">抢购场次（北京时间）</label>
+              <select id="fireSession" required>
+                <option value="10:00:00">上午 10:00</option>
+                <option value="15:00:00">下午 15:00</option>
+              </select>
+              <p id="scheduleHint" class="hint">建议提前 5–10 分钟创建任务。请求会在目标秒发送。</p>
+
+              <div class="mode-switch" role="group" aria-label="任务模式">
+                <button type="button" class="mode-button active" data-mode="http">HTTP 直发</button>
+                <button type="button" class="mode-button" data-mode="turbo">极速 HTTP/2</button>
+                <button type="button" class="mode-button" data-mode="tencent">腾讯专用 API</button>
+                <button type="button" class="mode-button" data-mode="browser">浏览器自动点击</button>
+              </div>
+
+              <div id="httpFields">
+                <div class="field-heading"><label for="curlInput">请求 cURL</label><span class="lock-note">加密保存</span></div>
+                <textarea id="curlInput" rows="7" spellcheck="false" placeholder="粘贴从浏览器开发者工具复制的 cURL（Fetch/XHR → Copy as cURL）"></textarea>
+                <p class="hint">只接受腾讯云、阿里云官方 HTTPS 域名。Cookie、Token 和请求体不会回显。</p>
+
+                <div class="capture-helper">
+                  <div><strong>不想手动抓包？</strong><p>安装抓包插件，正常点击购买后即可一键复制下单 cURL。</p></div>
+                  <a class="download-button" href="/capture-extension.zip" download>下载抓包插件</a>
+                  <small>Chrome / Edge · 请求仅保存在本机 · 压缩包内附安装说明</small>
+                </div>
+              </div>
+
+              <div id="browserFields" hidden>
+                <label for="activityUrl">活动页面地址</label>
+                <input id="activityUrl" type="url" placeholder="https://www.aliyun.com/benefit/select/cloud-discount">
+                <label for="buttonText">购买按钮文字</label>
+                <input id="buttonText" maxlength="80" value="立即抢购" placeholder="例如：立即抢购、立即购买">
+                <label for="confirmButtonText">第二步按钮文字（可选）</label>
+                <input id="confirmButtonText" maxlength="80" value="立即购买" placeholder="购买配置页右下角的立即购买">
+                <p class="hint">如果点击抢购后会打开配置页，浏览器会自动滚动并点击这个按钮；直接跳转支付页时可留空。</p>
+                <label for="productKeyword">商品关键词（可选）</label>
+                <input id="productKeyword" maxlength="120" placeholder="例如：2核2G、轻量应用服务器">
+                <div class="two-col">
+                  <div><label for="refreshLead">提前刷新（毫秒）</label><input id="refreshLead" type="number" min="0" max="10000" step="100" value="1000"></div>
+                  <div><label for="waitButton">等待按钮（秒）</label><input id="waitButton" type="number" min="5" max="180" value="90"></div>
+                </div>
+                <p class="hint">浏览器会提前打开活动页，到点前刷新，按钮出现后点击一次。请先在右侧保存对应云厂商登录态。</p>
+              </div>
+
+              <div id="tencentFields" hidden>
+                <label for="tencentActivityUrl">腾讯活动页地址</label>
+                <input id="tencentActivityUrl" type="url" value="https://cloud.tencent.com/act/pro/double11-202611" required>
+                <label>地域优先级</label>
+                <div class="region-grid">
+                  <label class="check"><input type="checkbox" class="regionChoice" value="1" checked><span>广州</span></label>
+                  <label class="check"><input type="checkbox" class="regionChoice" value="4" checked><span>上海</span></label>
+                  <label class="check"><input type="checkbox" class="regionChoice" value="8" checked><span>北京</span></label>
+                </div>
+                <p class="hint">第一版按优先级顺序只发送一次真实请求，不会把三个地域同时打满。</p>
+                <div class="two-col">
+                  <div><label for="expectedPriceYuan">目标价格（元）</label><input id="expectedPriceYuan" type="number" min="0.01" step="0.01" value="38"></div>
+                  <div><label for="productType">商品类型</label><input id="productType" maxlength="80" value="lighthouse_v5"></div>
+                </div>
+                <p class="hint">程序会依次完成服务器对时、场次发现、价格校验、资格预检和 preview 预检，到点只调用一次 do-goods。</p>
+              </div>
+
+              <details class="advanced">
+                <summary>高级选项</summary>
+                <div id="httpRetryOptions" class="two-col">
+                  <div><label for="retries">网络异常重试次数</label><input id="retries" type="number" min="0" max="3" value="2"></div>
+                  <div><label for="retryDelay">重试基础间隔（毫秒）</label><input id="retryDelay" type="number" min="500" max="10000" step="100" value="1500"></div>
+                </div>
+                <label for="webhookUrl">结果通知 Webhook（可选）</label>
+                <input id="webhookUrl" type="url" placeholder="https://你的通知地址">
+                <p class="hint">仅发送任务名称和结果摘要，不发送登录态。留空则只在页面显示。</p>
+              </details>
+
+              <label class="check"><input id="confirmBox" type="checkbox" required><span id="confirmText">我确认这是自己的账号，并理解请求被受理不等于下单或支付成功。</span></label>
+              <button id="submitButton" class="primary full" type="submit">创建定时任务</button>
+              <p id="formError" class="error" role="alert"></p>
+            </form>
+          </section>
+
+          <div class="side">
+            <section class="panel browser-login-panel">
+              <div class="panel-heading"><div><h2>浏览器登录</h2><p>浏览器模式和腾讯专用 API 模式需要，每个云厂商各保存一份。</p></div><span class="step">02</span></div>
+              <label for="loginProvider">云厂商</label>
+              <select id="loginProvider">
+                <option value="tencent">腾讯云</option>
+                <option value="aliyun">阿里云</option>
+              </select>
+              <button id="startLoginButton" class="secondary full" type="button">打开登录浏览器</button>
+              <p id="loginStatusText" class="hint">尚未打开登录浏览器。</p>
+              <div id="loginShotWrap" class="login-shot-wrap" hidden>
+                <img id="loginShot" alt="VPS 登录页面截图" title="若未显示二维码，可点击截图切换登录方式">
+                <small>若未显示二维码，直接点击截图上的登录/二维码区域。</small>
+              </div>
+              <div id="loginActions" class="login-actions" hidden>
+                <button id="saveLoginButton" class="primary" type="button">我已扫码，保存登录</button>
+                <button id="cancelLoginButton" class="ghost" type="button">关闭</button>
+              </div>
+              <div id="loginTyping" hidden>
+                <label for="loginInput">验证码 / 登录文字</label>
+                <input id="loginInput" maxlength="128" autocomplete="one-time-code" placeholder="收到短信验证码后输入，例如 123456">
+                <div class="login-actions">
+                  <button id="typeLoginButton" class="secondary" type="button">填入登录页</button>
+                  <button id="typeSubmitButton" class="primary" type="button">填入并回车</button>
+                </div>
+                <small class="hint">先点击截图上对应的输入框，再发送文字；发送后截图会在 2 秒内刷新。</small>
+              </div>
+            </section>
+            <section class="panel">
+              <div class="panel-heading"><div><h2>当前任务</h2><p>刷新页面不会影响调度。</p></div><span class="step">03</span></div>
+              <div id="taskList" class="task-list"></div>
+            </section>
+            <section class="panel guide">
+              <div class="panel-heading"><div><h2>执行边界</h2></div></div>
+              <ul>
+                <li>仅使用你主动导入的单账号登录态。</li>
+                <li>业务拒绝、无货、无资格不会自动重发。</li>
+                <li>支付始终由你在对应云厂商控制台完成。</li>
+                <li>后台仅监听本机，由 HTTPS 反向代理暴露。</li>
+              </ul>
+            </section>
+          </div>
+        </div>
+
+        <section class="panel log-panel">
+          <div class="panel-heading"><div><h2>运行日志</h2><p>不记录 Cookie、请求头和完整请求体。</p></div><span class="step">04</span></div>
+          <div id="eventList" class="event-list"></div>
+        </section>
+
+        <section class="panel security-panel">
+          <details>
+            <summary>修改管理密码</summary>
+            <form id="passwordForm" class="password-form">
+              <div><label for="currentPassword">当前密码</label><input id="currentPassword" type="password" autocomplete="current-password" required></div>
+              <div><label for="newPassword">新密码（至少 12 位）</label><input id="newPassword" type="password" minlength="12" autocomplete="new-password" required></div>
+              <button class="secondary" type="submit">更新密码并退出所有会话</button>
+            </form>
+          </details>
+        </section>
+        <footer>私用调度工具 · 所有操作以云厂商官方页面和控制台为准</footer>
+      </div>
+    </section>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

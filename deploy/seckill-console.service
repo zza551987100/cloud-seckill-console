@@ -1,0 +1,31 @@
+[Unit]
+Description=Private Seckill Scheduler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=seckill
+Group=seckill
+WorkingDirectory=/opt/seckill-console
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=DATA_DIR=/opt/seckill-console/data
+Environment=TZ=Asia/Shanghai
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/seckill-console/browsers
+EnvironmentFile=-/etc/seckill-console.env
+ExecStart=/opt/node24/bin/node /opt/seckill-console/app.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/seckill-console/data
+MemoryMax=1G
+TasksMax=128
+LimitNOFILE=1024
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

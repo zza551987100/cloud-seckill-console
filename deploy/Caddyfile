@@ -1,0 +1,13 @@
+seckill.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:3000
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Robots-Tag "noindex, nofollow"
+        -Server
+    }
+    log {
+        output file /var/log/caddy/seckill-access.log
+        format json
+    }
+}

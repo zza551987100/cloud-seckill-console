@@ -1,0 +1,9 @@
+{
+  "name": "private-seckill-console",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private single-account cloud purchase scheduler",
+  "dependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

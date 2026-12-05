@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>秒杀调度抓包助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div><span class="mark">S</span><div><h1>抓包助手</h1><p>腾讯云 · 阿里云</p></div></div>
+    <button id="clearButton" class="ghost" type="button">清空</button>
+  </header>
+  <main>
+    <section class="intro">
+      <strong>正常点击一次购买</strong>
+      <p>然后回到这里，复制最可能的下单请求。插件只记录请求，不会自动下单。</p>
+    </section>
+    <button id="bestButton" class="primary" type="button" disabled>复制最可能的下单请求</button>
+    <div class="list-heading"><span>已捕获请求</span><span id="count">0</span></div>
+    <p id="status" class="status">等待请求…</p>
+    <div id="requestList" class="request-list"></div>
+    <footer>凭据仅存于浏览器内存，关闭浏览器后清除。不要分享抓包结果。</footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "秒杀调度抓包助手",
+  "version": "1.0.0",
+  "description": "仅捕获腾讯云、阿里云的 POST 类请求，一键复制为 cURL。数据只保存在浏览器内存中，不上传服务器。",
+  "permissions": ["webRequest", "cookies", "storage", "clipboardWrite"],
+  "host_permissions": [
+    "https://*.tencent.com/*",
+    "https://*.aliyun.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "秒杀调度抓包助手",
+    "default_popup": "popup.html"
+  }
+}

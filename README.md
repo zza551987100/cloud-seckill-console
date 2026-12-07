@@ -6,8 +6,9 @@
 
 - 北京时间每日 10:00 / 15:00 场次调度
 - 腾讯专用 API：服务器对时、活动/商品发现、价格校验、资格预检、`preview=1` 预检
-- 浏览器模式：到点刷新、两步购买按钮点击、执行截图
-- HTTP/2 极速模式：DNS/连接预热、请求预构建、单次发送
+- 浏览器模式：自动判断/自动解锁/必须刷新三种策略、两步购买按钮点击、执行截图
+- 浏览器抓包记录：AES-GCM 加密保存、按需读取、一键清除
+- HTTP/2 极速模式：DNS/连接预热、连接保活、请求预构建、仅对明确可重试响应短窗重试
 - 普通 HTTP 模式：粘贴 cURL，有限网络重试
 - 腾讯云/阿里云二维码登录，登录态加密保存
 - 管理密码、CSRF 防护、请求限流、会话持久化
@@ -75,6 +76,7 @@ systemctl reload caddy
 - `auth.json`：管理密码哈希
 - `sessions.json`：管理会话哈希
 - `browser-session-*.enc`：加密登录态
+- `state.json` 中的浏览器抓包 cURL：使用同一密钥加密，不进入概览接口
 - `screenshots/`：任务执行截图
 
 `data/`、日志、登录态和截图均不会提交到 Git。
@@ -86,6 +88,7 @@ npm install
 node test.js
 node restart-test.cjs
 node extension-test.cjs
+node curl-api-test.cjs
 CHROMIUM_EXECUTABLE_PATH=/path/to/chrome node browser-mode-test.cjs
 CHROMIUM_EXECUTABLE_PATH=/path/to/chrome node tencent-api-mode-test.cjs
 node turbo-mode-test.cjs

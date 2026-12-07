@@ -30,8 +30,22 @@ function updateRequests(mutator) {
   return writeQueue;
 }
 
+const INTERESTING_GET_RE = /(?:order|purchase|buy|submit|create|seckill|flash|deal|snatch|settle|trade|confirm|benefit|discount|common-buy)/i;
+const IGNORED_ASSET_RE = /\.(?:js|css|png|jpe?g|gif|svg|webp|woff2?|ttf|ico)(?:\?|$)|(?:mmstat|retcode|beacon|arms-retcode)\./i;
+
+function shouldCapture(details) {
+  if (IGNORED_ASSET_RE.test(details.url)) return false;
+  if (['POST', 'PUT', 'PATCH'].includes(details.method)) {
+    return ['xmlhttprequest', 'other', 'main_frame', 'sub_frame'].includes(details.type);
+  }
+  if (details.method === 'GET') {
+    return ['xmlhttprequest', 'main_frame', 'sub_frame'].includes(details.type) && INTERESTING_GET_RE.test(details.url);
+  }
+  return false;
+}
+
 chrome.webRequest.onBeforeRequest.addListener(details => {
-  if (!['POST', 'PUT', 'PATCH'].includes(details.method) || details.type !== 'xmlhttprequest') return;
+  if (!shouldCapture(details)) return;
   let body = '';
   if (details.requestBody) {
     if (details.requestBody.raw) {

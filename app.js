@@ -101,6 +101,15 @@ function beijingString(date = new Date()) {
   }).format(date).replaceAll('/', '-');
 }
 function adjustedNow() { return Date.now() + timeOffsetMs; }
+function publicResult(result) {
+  if (!result) return null;
+  return {
+    ...result,
+    requests: Array.isArray(result.requests)
+      ? result.requests.map((request, index) => ({ index, method: request.method, url: request.url, status: request.status, hasCurl: Boolean(request.curl) }))
+      : undefined,
+  };
+}
 function publicTask(task) {
   return {
     id: task.id, name: task.name, status: task.status, fireAt: task.fireAt,
@@ -109,10 +118,11 @@ function publicTask(task) {
     retryDelayMs: task.retryDelayMs, webhookConfigured: Boolean(task.webhookUrl),
     createdAt: task.createdAt, preparedAt: task.preparedAt || null,
     startedAt: task.startedAt || null, finishedAt: task.finishedAt || null,
-    result: task.result || null, error: task.error || null,
+    result: publicResult(task.result), error: task.error || null,
     mode: task.mode || 'http', provider: task.provider || null,
     buttonText: task.buttonText || null, confirmButtonText: task.confirmButtonText || null, productKeyword: task.productKeyword || null,
     refreshLeadMs: task.refreshLeadMs ?? null, waitButtonMs: task.waitButtonMs ?? null,
+    browserStrategy: task.browserStrategy || null,
     screenshotAvailable: Boolean(task.screenshot),
     regions: task.regions || null, expectedPriceFen: task.expectedPriceFen ?? null,
     productType: task.productType || null, serverTime: task.serverTime || null,
@@ -394,7 +404,7 @@ async function executeTask(task) {
         label: accepted ? '极速请求已受理，待核对订单' : '极速请求被拒绝，请检查活动状态',
         detail: accepted ? `不代表已支付成功，请立即登录${providerName(task)}控制台核对订单并在活动时限内付款。` : (summary.msg || summary.message || `HTTP ${result.status}`),
         httpStatus: result.status, ...summary,
-        durationMs: result.durationMs, protocol: result.protocol,
+        attempts: result.attempts, durationMs: result.durationMs, protocol: result.protocol,
         connectionReused: result.connectionReused, peerAddress: result.peerAddress,
         connectionAgeMs: result.connectionAgeMs,
       };
@@ -492,7 +502,7 @@ function restoreTasks() {
         task.finishedAt = new Date().toISOString();
         event('recovery', `任务 ${task.name} 已过期，未自动补发`, task.id);
       } else {
-        task.monoFire = performance.now() + Math.max(0, task.fireAt - (task.mode === 'browser' ? task.refreshLeadMs : 0) - adjustedNow());
+        task.monoFire = performance.now() + Math.max(0, task.fireAt - adjustedNow());
         task.preparedAt = null;
       }
       changed = true;
@@ -612,13 +622,13 @@ const server = http.createServer(async (req, res) => {
           if (!buttonText || buttonText.length > 80) throw new Error('请填写购买按钮文字，例如：立即抢购');
           const productKeyword = String(body.productKeyword || '').trim().slice(0, 120);
           const confirmButtonText = String(body.confirmButtonText ?? '立即购买').trim().slice(0, 80);
-          const refreshLeadMs = Math.max(0, Math.min(10000, Number(body.refreshLeadMs ?? 1000)));
+          const browserStrategy = ['auto', 'unlock', 'refresh'].includes(body.browserStrategy) ? body.browserStrategy : 'auto';
+          const refreshLeadMs = 0;
           const waitButtonMs = Math.max(5000, Math.min(180000, Number(body.waitButtonMs ?? 90000)));
           Object.assign(task, {
             url: targetUrl, host: new URL(targetUrl).hostname, provider, buttonText, productKeyword,
-            confirmButtonText,
-            refreshLeadMs, waitButtonMs,
-            monoFire: performance.now() + Math.max(0, fireAt - refreshLeadMs - adjustedNow()),
+            confirmButtonText, browserStrategy, refreshLeadMs, waitButtonMs,
+            monoFire: performance.now() + Math.max(0, fireAt - adjustedNow()),
           });
         } else if (mode === 'tencent') {
           const targetUrl = String(body.url || '').trim();
@@ -662,6 +672,26 @@ const server = http.createServer(async (req, res) => {
       event('cancel', `任务 ${task.name} 已取消`, task.id);
       persist();
       return json(res, 200, { task: publicTask(task) });
+    }
+    const curlMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/requests\/(\d+)\/curl$/);
+    if (req.method === 'GET' && curlMatch) {
+      const task = state.tasks.find(item => item.id === curlMatch[1]);
+      const request = task?.result?.requests?.[Number(curlMatch[2])];
+      if (!request?.curl) return json(res, 404, { error: '抓包记录不存在或已清除' });
+      try {
+        const curl = decrypt(request.curl);
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(curl) });
+        return res.end(curl);
+      } catch { return json(res, 500, { error: '抓包记录解密失败' }); }
+    }
+    const clearRequestsMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/requests\/clear$/);
+    if (req.method === 'POST' && clearRequestsMatch) {
+      const task = state.tasks.find(item => item.id === clearRequestsMatch[1]);
+      if (!task?.result?.requests) return json(res, 404, { error: '没有可清除的抓包记录' });
+      task.result.requests = task.result.requests.map(({ curl, ...request }) => request);
+      persist();
+      event('security', `任务 ${task.name} 的抓包凭据已清除`, task.id);
+      return json(res, 200, { ok: true });
     }
     const screenshotMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/screenshot$/);
     if (req.method === 'GET' && screenshotMatch) {

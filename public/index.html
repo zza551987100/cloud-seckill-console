@@ -91,11 +91,15 @@
                 <p class="hint">如果点击抢购后会打开配置页，浏览器会自动滚动并点击这个按钮；直接跳转支付页时可留空。</p>
                 <label for="productKeyword">商品关键词（可选）</label>
                 <input id="productKeyword" maxlength="120" placeholder="例如：2核2G、轻量应用服务器">
-                <div class="two-col">
-                  <div><label for="refreshLead">提前刷新（毫秒）</label><input id="refreshLead" type="number" min="0" max="10000" step="100" value="1000"></div>
-                  <div><label for="waitButton">等待按钮（秒）</label><input id="waitButton" type="number" min="5" max="180" value="90"></div>
-                </div>
-                <p class="hint">浏览器会提前打开活动页，到点前刷新，按钮出现后点击一次。请先在右侧保存对应云厂商登录态。</p>
+                <label for="browserStrategy">页面行为</label>
+                <select id="browserStrategy">
+                  <option value="auto">自动判断（双页面对冲）</option>
+                  <option value="unlock">按钮自动解锁，不刷新</option>
+                  <option value="refresh">必须到点刷新才出现</option>
+                </select>
+                <label for="waitButton">等待按钮（秒）</label>
+                <input id="waitButton" type="number" min="5" max="180" value="90">
+                <p class="hint">自动策略会同时监控“按钮自动解锁”和“到点刷新”两个页面，任意页面命中后只点击一次；它不会同时提交两次订单。</p>
               </div>
 
               <div id="tencentFields" hidden>

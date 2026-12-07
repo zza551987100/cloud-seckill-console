@@ -10,6 +10,9 @@ const FORBIDDEN_HEADERS = new Set([
   'keep-alive', 'proxy-connection', 'expect', 'te', 'trailer', 'http2-settings',
 ]);
 
+const TERMINAL_RE = /已售罄|售罄|抢光|已结束|库存不足|不符合|没有资格|已购买|参数错误|实名|人脸|sold\s*out|no\s*stock|already\s*bought/i;
+const RETRYABLE_RE = /未开始|尚未开始|未到.{0,6}时间|活动未开始|即将开始|not\s*start|not\s*open|too\s*early|排队|繁忙|系统忙|限流|频率.{0,4}过快|请稍后|busy|rate\s*limit|try\s*again/i;
+
 module.exports = function createTurboMode(deps) {
   const { decrypt, event, persist, adjustedNow, validateTarget } = deps;
   const resources = new Map();
@@ -61,20 +64,50 @@ module.exports = function createTurboMode(deps) {
       } catch (err) { finish(err); }
     });
   }
-  async function connect(resource) {
-    let lastError;
-    for (const address of resource.addresses) {
-      try {
-        const connected = await connectOnce(resource.url, address);
-        resource.session = connected.session;
-        resource.address = connected.address;
-        resource.connectedAt = Date.now();
-        resource.session.on('error', err => event('turbo', `任务 ${resource.task.name} 的 HTTP/2 连接异常：${err.message}`, resource.task.id));
-        resource.session.on('close', () => event('turbo', `任务 ${resource.task.name} 的 HTTP/2 连接已关闭`, resource.task.id));
+  function connect(resource) {
+    if (resource.connecting) return resource.connecting;
+    resource.connecting = (async () => {
+      let lastError;
+      const previous = resource.session;
+      for (const address of resource.addresses) {
+        try {
+          const connected = await connectOnce(resource.url, address);
+          resource.session = connected.session;
+          resource.address = connected.address;
+          resource.connectedAt = Date.now();
+          resource.session.on('error', err => event('turbo', `任务 ${resource.task.name} 的 HTTP/2 连接异常：${err.message}`, resource.task.id));
+          resource.session.on('close', () => event('turbo', `任务 ${resource.task.name} 的 HTTP/2 连接已关闭`, resource.task.id));
+          if (previous && previous !== resource.session) { try { previous.destroy(); } catch {} }
+          return;
+        } catch (err) { lastError = err; }
+      }
+      throw lastError || new Error('无法建立 HTTP/2 连接');
+    })().finally(() => { resource.connecting = null; });
+    return resource.connecting;
+  }
+  function startKeepAlive(resource) {
+    clearInterval(resource.pingTimer);
+    resource.pingTimer = setInterval(() => {
+      if (!resources.has(resource.task.id) || resource.task.status !== 'scheduled') {
+        clearInterval(resource.pingTimer);
         return;
-      } catch (err) { lastError = err; }
-    }
-    throw lastError || new Error('无法建立 HTTP/2 连接');
+      }
+      const s = resource.session;
+      if (!s || s.closed || s.destroyed) {
+        connect(resource).catch(err => event('turbo', `任务 ${resource.task.name} 保活重连失败：${err.message}`, resource.task.id));
+        return;
+      }
+      try {
+        s.ping((err) => {
+          if (err && resources.has(resource.task.id) && resource.task.status === 'scheduled') {
+            connect(resource).catch(() => {});
+          }
+        });
+      } catch {
+        connect(resource).catch(() => {});
+      }
+    }, 25000);
+    resource.pingTimer.unref();
   }
   async function prepare(task) {
     if (resources.has(task.id)) return;
@@ -98,19 +131,20 @@ module.exports = function createTurboMode(deps) {
     };
     const resource = {
       task, url, addresses, headers: requestHeaders, body, session: null,
-      address: null, connectedAt: null, checkTimer: null,
+      address: null, connectedAt: null, checkTimer: null, pingTimer: null, connecting: null,
     };
     resources.set(task.id, resource);
     try {
       await connect(resource);
+      startKeepAlive(resource);
       task.preparedAt = new Date().toISOString();
-      task.prepareNote = `HTTP/2 已预连接至 ${resource.address}；请求已预构建，未提前发送`;
+      task.prepareNote = `HTTP/2 已预连接至 ${resource.address} 并启用保活；支持未开始短窗重试`;
       task.monoFire = performance.now() + Math.max(0, task.fireAt - adjustedNow());
-      const checkDelay = Math.max(0, task.fireAt - adjustedNow() - 5000);
+      const checkDelay = Math.max(0, task.fireAt - adjustedNow() - 3000);
       resource.checkTimer = setTimeout(async () => {
         if (!resources.has(task.id) || task.status !== 'scheduled') return;
         if (!resource.session || resource.session.closed || resource.session.destroyed) {
-          try { await connect(resource); } catch (err) { event('turbo', `任务 ${task.name} 发送前重连失败：${err.message}`, task.id); }
+          try { await connect(resource); } catch (err) { event('turbo', `任务 ${resource.task.name} 发送前重连失败：${err.message}`, task.id); }
         }
       }, checkDelay);
       resource.checkTimer.unref();
@@ -119,6 +153,7 @@ module.exports = function createTurboMode(deps) {
     } catch (err) {
       resources.delete(task.id);
       clearTimeout(resource.checkTimer);
+      clearInterval(resource.pingTimer);
       try { resource.session?.destroy(); } catch {}
       throw err;
     }
@@ -132,10 +167,8 @@ module.exports = function createTurboMode(deps) {
     if (!resource.session || resource.session.closed || resource.session.destroyed) await connect(resource);
     return resource;
   }
-  async function execute(task) {
-    const resource = await ensure(task);
-    const started = performance.now();
-    const result = await new Promise((resolve, reject) => {
+  function sendOnce(resource) {
+    return new Promise((resolve, reject) => {
       let stream;
       let responseHeaders = null;
       const chunks = [];
@@ -171,8 +204,43 @@ module.exports = function createTurboMode(deps) {
         }
       } catch (err) { finish(err); }
     });
+  }
+  function shouldRetryResponse(result) {
+    if (!result) return true;
+    const { status, text } = result;
+    if (status === 401 || status === 403) return false;
+    if (TERMINAL_RE.test(text || '')) return false;
+    if (status === 429 || status === 502 || status === 503 || status === 504) return true;
+    return RETRYABLE_RE.test(text || '');
+  }
+  async function execute(task) {
+    let resource = await ensure(task);
+    clearInterval(resource.pingTimer);
+    const windowMs = Math.max(0, Math.min(5000, Number(task.turboWindowMs ?? 1500)));
+    const intervalMs = Math.max(30, Math.min(500, Number(task.turboIntervalMs ?? 80)));
+    const maxAttempts = Math.max(1, Math.min(20, Number(task.turboMaxAttempts ?? 12)));
+    const started = performance.now();
+    const deadline = Date.now() + windowMs;
+    let attempts = 0;
+    let lastResult = null;
+    while (attempts < maxAttempts) {
+      if (task.status === 'cancelled') throw new Error('任务已取消');
+      attempts++;
+      if (!resource.session || resource.session.closed || resource.session.destroyed) await connect(resource);
+      try {
+        lastResult = await sendOnce(resource);
+      } catch (err) {
+        if (task.status === 'cancelled') throw err;
+        throw new Error(`极速请求结果未知：${err.message}。为避免重复下单未自动重发，请到控制台核对订单`);
+      }
+      if (!shouldRetryResponse(lastResult)) break;
+      if (attempts >= maxAttempts || Date.now() >= deadline) break;
+      if (attempts === 1) event('retry', `任务 ${task.name} 收到明确可重试响应，触发短窗重试`, task.id);
+      await new Promise(resolve => setTimeout(resolve, intervalMs));
+    }
     return {
-      ...result,
+      ...lastResult,
+      attempts,
       durationMs: Math.round(performance.now() - started),
       connectionReused: true,
       protocol: resource.session.alpnProtocol || 'h2',
@@ -185,11 +253,12 @@ module.exports = function createTurboMode(deps) {
     if (!resource) return;
     resources.delete(taskId);
     clearTimeout(resource.checkTimer);
+    clearInterval(resource.pingTimer);
     try { resource.session?.close(); } catch {}
     setTimeout(() => { try { resource.session?.destroy(); } catch {} }, 50).unref();
   }
   async function shutdown() {
     for (const taskId of [...resources.keys()]) cancelTask(taskId);
   }
-  return { validate, prepare, execute, cancelTask, shutdown };
+  return { validate, prepare, execute, cancelTask, shutdown, _shouldRetryResponse: shouldRetryResponse };
 };

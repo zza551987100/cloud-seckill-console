@@ -66,12 +66,13 @@ function render(data) {
   $('taskList').innerHTML = data.tasks.length ? data.tasks.map(task => `
     <article class="task">
       <div class="task-top"><div><h3>${escapeHtml(task.name)}</h3><div class="task-time">${escapeHtml(task.beijingTime)} · ${task.mode === 'browser' ? '浏览器自动点击' : task.mode === 'turbo' ? '极速 HTTP/2' : task.mode === 'tencent' ? '腾讯专用 API' : `${escapeHtml(task.method)} ${escapeHtml(task.host)}`}</div></div><span class="status ${escapeHtml(task.status)}">${statusLabel(task.status)}</span></div>
-      ${task.result ? `<p class="task-result"><strong>${escapeHtml(task.result.label)}</strong><br>${escapeHtml(task.result.detail || '')}${task.result.httpStatus ? ` · HTTP ${task.result.httpStatus}` : ''}${task.result.durationMs !== undefined ? ` · 耗时 ${task.result.durationMs}ms` : ''}${task.result.protocol ? ` · ${escapeHtml(task.result.protocol)}${task.result.connectionReused ? ' 复用' : ''}` : ''}${task.result.peerAddress ? ` · ${escapeHtml(task.result.peerAddress)}` : ''}${task.result.timings?.clickElapsedMs !== undefined ? ` · 刷新到点击 ${task.result.timings.clickElapsedMs}ms` : ''}${task.result.clickedSteps === 2 ? ' · 两步点击' : ''}${task.result.code !== undefined ? ` · 业务码 ${escapeHtml(task.result.code)}` : ''}${task.result.bigDealNo ? `<br>大单号：${escapeHtml(task.result.bigDealNo)}` : task.result.big_deal_no ? `<br>活动凭证：${escapeHtml(task.result.big_deal_no)}` : ''}${task.result.dealNames?.length ? `<br>订单号：${escapeHtml(task.result.dealNames.join(', '))}` : ''}${task.result.seqId ? `<br>序列号：${escapeHtml(task.result.seqId)}` : ''}</p>` : ''}
+      ${task.result ? `<p class="task-result"><strong>${escapeHtml(task.result.label)}</strong><br>${escapeHtml(task.result.detail || '')}${task.result.httpStatus ? ` · HTTP ${task.result.httpStatus}` : ''}${task.result.attempts > 1 ? ` · 尝试 ${task.result.attempts} 次` : ''}${task.result.durationMs !== undefined ? ` · 耗时 ${task.result.durationMs}ms` : ''}${task.result.protocol ? ` · ${escapeHtml(task.result.protocol)}${task.result.connectionReused ? ' 复用' : ''}` : ''}${task.result.peerAddress ? ` · ${escapeHtml(task.result.peerAddress)}` : ''}${task.result.timings?.clickElapsedMs !== undefined ? ` · 到点到点击 ${task.result.timings.clickElapsedMs}ms` : ''}${task.result.clickedSteps === 2 ? ' · 两步点击' : ''}${task.result.code !== undefined ? ` · 业务码 ${escapeHtml(task.result.code)}` : ''}${task.result.bigDealNo ? `<br>大单号：${escapeHtml(task.result.bigDealNo)}` : task.result.big_deal_no ? `<br>活动凭证：${escapeHtml(task.result.big_deal_no)}` : ''}${task.result.dealNames?.length ? `<br>订单号：${escapeHtml(task.result.dealNames.join(', '))}` : ''}${task.result.seqId ? `<br>序列号：${escapeHtml(task.result.seqId)}` : ''}</p>` : ''}
       ${task.error && task.error !== task.result?.detail ? `<p class="task-result">${escapeHtml(task.error)}</p>` : ''}
       ${task.screenshotAvailable ? `<a class="task-link" href="/api/tasks/${task.id}/screenshot" target="_blank" rel="noopener">查看执行截图</a>` : ''}
+      ${task.result?.requests?.some(r => r.hasCurl) ? `<details class="advanced"><summary>查看本次抓包记录（${task.result.requests.filter(r => r.hasCurl).length} 条）</summary>${task.result.requests.filter(r => r.hasCurl).map(r => `<div class="task-meta"><span>${escapeHtml(r.method)} ${escapeHtml(String(r.url).slice(0, 72))} · ${r.status ? `HTTP ${r.status}` : '未完成'}</span><button type="button" class="cancel" data-copy-curl="${task.id}:${r.index}">复制 cURL</button></div>`).join('')}<button type="button" class="cancel" data-clear-requests="${task.id}">清除全部抓包凭据</button></details>` : ''}
       ${task.discovery ? `<p class="task-result"><strong>预检结果</strong><br>商品：${escapeHtml(task.discovery.name || '')} · 价格：${task.discovery.price ?? '未知'}元<br>活动：${escapeHtml(task.discovery.activityId || '')} · 商品：${escapeHtml(task.discovery.actId || '')}${task.discovery.warning ? `<br>${escapeHtml(task.discovery.warning)}` : ''}</p>` : ''}
       ${task.availability?.ok ? `<p class="task-result">账号可买：${Number(task.availability.userAvailable) === 0 ? '否' : '是'} · 实名可买：${Number(task.availability.idcardAvailable) === 0 ? '否' : '是'}</p>` : ''}
-      <div class="task-meta"><span>${task.mode === 'browser' ? `提前刷新 ${task.refreshLeadMs}ms` : task.mode === 'turbo' ? 'HTTP/2 预连接 · 单次发送' : task.mode === 'tencent' ? `服务器对时 ${(task.serverTime?.offsetMs || 0) >= 0 ? '+' : ''}${task.serverTime?.offsetMs || 0}ms · 单次发送` : `网络重试 ${task.retries} 次`} · ${task.webhookConfigured ? '已配置通知' : '页面通知'}</span>${['scheduled', 'running'].includes(task.status) ? `<button class="cancel" data-cancel="${task.id}" type="button">取消任务</button>` : ''}</div>
+      <div class="task-meta"><span>${task.mode === 'browser' ? ({ auto: '双页面自动策略', unlock: '监控按钮自动解锁', refresh: '到点立即刷新' }[task.browserStrategy] || '双页面自动策略') : task.mode === 'turbo' ? 'HTTP/2 保活预连接 · 明确响应短窗重试' : task.mode === 'tencent' ? `服务器对时 ${(task.serverTime?.offsetMs || 0) >= 0 ? '+' : ''}${task.serverTime?.offsetMs || 0}ms · 单次发送` : `网络重试 ${task.retries} 次`} · ${task.webhookConfigured ? '已配置通知' : '页面通知'}</span>${['scheduled', 'running'].includes(task.status) ? `<button class="cancel" data-cancel="${task.id}" type="button">取消任务</button>` : ''}</div>
     </article>`).join('') : '<div class="empty">暂无任务。选择 HTTP、极速、腾讯专用或浏览器模式创建任务。</div>';
   $('eventList').innerHTML = data.events.length ? data.events.map(item => `<div class="event"><time>${formatTime(item.at)}</time><span class="event-type">${escapeHtml(item.type)}</span><span class="event-message">${escapeHtml(item.message)}</span></div>`).join('') : '<div class="empty">暂无日志</div>';
 }
@@ -217,7 +218,7 @@ $('taskForm').addEventListener('submit', async event => {
     if (taskMode === 'browser') {
       Object.assign(payload, {
         url: $('activityUrl').value, buttonText: $('buttonText').value, confirmButtonText: $('confirmButtonText').value, productKeyword: $('productKeyword').value,
-        refreshLeadMs: Number($('refreshLead').value), waitButtonMs: Number($('waitButton').value) * 1000,
+        browserStrategy: $('browserStrategy').value, waitButtonMs: Number($('waitButton').value) * 1000,
       });
     } else if (taskMode === 'tencent') {
       Object.assign(payload, {
@@ -236,6 +237,29 @@ $('taskForm').addEventListener('submit', async event => {
   finally { busy = false; $('submitButton').disabled = false; $('submitButton').textContent = '创建定时任务'; }
 });
 $('taskList').addEventListener('click', async event => {
+  const copyBtn = event.target.closest('[data-copy-curl]');
+  if (copyBtn) {
+    const [taskId, index] = copyBtn.dataset.copyCurl.split(':');
+    try {
+      const response = await fetch(`/api/tasks/${taskId}/requests/${index}/curl`, { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) {
+        let data = {};
+        try { data = await response.json(); } catch {}
+        throw new Error(data.error || `请求失败（${response.status}）`);
+      }
+      await navigator.clipboard.writeText(await response.text());
+      toast('已复制 cURL，可直接粘贴到 HTTP/极速模式');
+    } catch (err) { toast(err.message || '复制失败，请检查浏览器剪贴板权限', true); }
+    return;
+  }
+  const clearBtn = event.target.closest('[data-clear-requests]');
+  if (clearBtn) {
+    if (!confirm('确认清除这个任务的全部抓包凭据？清除后无法恢复。')) return;
+    clearBtn.disabled = true;
+    try { await api(`/api/tasks/${clearBtn.dataset.clearRequests}/requests/clear`, { method: 'POST' }); toast('抓包凭据已清除'); await refresh(); }
+    catch (err) { toast(err.message, true); clearBtn.disabled = false; }
+    return;
+  }
   const button = event.target.closest('[data-cancel]');
   if (!button || !confirm('确认取消这个任务？已发出的请求无法撤回。')) return;
   button.disabled = true;

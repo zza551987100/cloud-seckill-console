@@ -7,7 +7,8 @@ let requests = [];
 function score(record) {
   const text = `${record.url} ${record.body || ''}`.toLowerCase();
   let value = 0;
-  if (/(?:order|purchase|buy|submit|create|seckill|flash|deal|snatch|settle|trade)/.test(text)) value += 5;
+  if (/(?:order|purchase|buy|submit|create|seckill|flash|deal|snatch|settle|trade|common-buy|benefit)/.test(text)) value += 5;
+  if (record.method === 'POST') value += 2;
   if (/(?:goods|deal|activity|sku|instance|server)/.test(text)) value += 2;
   if (record.cookies) value += 1;
   if (record.status === 200) value += 1;
@@ -53,7 +54,7 @@ function render() {
       <span class="path">${escapeHtml(pathname)}</span>
       <span class="meta">${new Date(record.startedAt).toLocaleTimeString('zh-CN', { hour12: false })} · ${record.status === null ? '等待响应' : record.status === -1 ? '请求失败' : `HTTP ${record.status}`} · ${record.cookies ? '已获取登录态' : '未获取 Cookie'}</span>
     </button>`;
-  }).join('') : '<div class="empty">还没有捕获到 POST 请求。<br>请先在活动页面点击一次购买。</div>';
+  }).join('') : '<div class="empty">还没有捕获到下单相关请求。<br>请先在活动页面点击一次购买。</div>';
 }
 async function load() {
   try {

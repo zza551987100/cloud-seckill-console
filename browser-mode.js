@@ -269,17 +269,28 @@ module.exports = function createBrowserMode(deps) {
       fs.rmSync(stateFile, { force: true });
       const page = await context.newPage();
       page.setDefaultTimeout(15000);
-      prepared.set(task.id, { browser, context, page });
+      const resource = { browser, context, page, refreshPage: null };
+      prepared.set(task.id, resource);
       await page.goto(task.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
       if (/login|passport|signin/i.test(new URL(page.url()).pathname)) throw new Error('登录态可能已失效，请重新扫码保存');
+      if (task.browserStrategy === 'auto') {
+        resource.refreshPage = await context.newPage();
+        resource.refreshPage.setDefaultTimeout(15000);
+        await resource.refreshPage.goto(task.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      }
       await page.waitForTimeout(1200);
       task.provider = provider;
       task.preparedAt = new Date().toISOString();
-      task.prepareNote = '浏览器已提前打开活动页；到点自动刷新并点击';
-      task.monoFire = performance.now() + Math.max(0, task.fireAt - task.refreshLeadMs - adjustedNow());
+      task.prepareNote = task.browserStrategy === 'auto'
+        ? '已打开两个活动页面：一个监控按钮自动解锁，一个到点刷新；任意页面命中后只点击一次'
+        : task.browserStrategy === 'refresh'
+          ? '浏览器已提前打开活动页；到点立即刷新并点击'
+          : '浏览器已提前打开活动页；到点监控按钮自动解锁并点击';
+      task.monoFire = performance.now() + Math.max(0, task.fireAt - adjustedNow());
       persist();
-      event('prepare', `任务 ${task.name} 的浏览器已提前打开活动页`, task.id);
+      event('prepare', `任务 ${task.name} 的浏览器已完成提前准备`, task.id);
     } catch (err) {
+      prepared.delete(task.id);
       try { await browser.close(); } catch {}
       throw err;
     }
@@ -291,58 +302,94 @@ module.exports = function createBrowserMode(deps) {
     try { await resource.context.close(); } catch {}
     try { await resource.browser.close(); } catch {}
   }
-  async function clickWhenReady(page, task) {
+  async function clickWhenReady(page, task, options = {}) {
     const deadline = adjustedNow() + task.waitButtonMs;
-    const refreshPoints = task.fireAt ? [task.fireAt + 300, task.fireAt + 1200, task.fireAt + 3000] : [];
+    const refreshPoints = options.refreshPoints || [];
+    const race = options.race || null;
     let refreshIndex = 0;
-    const marker = `qoder-seckill-${task.id || crypto.randomUUID()}`;
+    const marker = `qoder-seckill-${task.id || crypto.randomUUID()}-${crypto.randomBytes(4).toString('hex')}`;
     while (adjustedNow() < deadline) {
       if (task.status === 'cancelled') throw new Error('任务已取消');
-      const result = await page.evaluate(({ buttonText, productKeyword, marker }) => {
+      if (race?.claimed) throw new Error('RACE_LOST');
+      const nextRefresh = refreshIndex < refreshPoints.length ? refreshPoints[refreshIndex] : deadline;
+      const sliceMs = Math.max(25, Math.min(400, deadline - adjustedNow(), nextRefresh - adjustedNow()));
+      const result = await page.evaluate(({ buttonText, productKeyword, marker, sliceMs }) => new Promise(resolve => {
         const normalize = value => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
         const wanted = normalize(buttonText);
         const keyword = normalize(productKeyword);
         const visible = element => {
           const rect = element.getBoundingClientRect();
           const style = getComputedStyle(element);
-          return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && !element.disabled;
+          const cls = typeof element.className === 'string' ? element.className : '';
+          return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'
+            && !element.disabled && element.getAttribute('aria-disabled') !== 'true'
+            && !/\b(?:disabled|is-disabled|ant-btn-disabled|next-btn-disabled)\b/i.test(cls);
         };
-        const candidates = [...document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')].filter(visible);
-        const scored = candidates.map(element => {
-          const own = normalize(element.innerText || element.value || element.getAttribute('aria-label'));
-          if (!own.includes(wanted)) return null;
-          let score = 0;
-          if (keyword) {
-            let node = element;
-            for (let depth = 0; depth < 7 && node; depth++, node = node.parentElement) {
-              if (normalize(node.textContent).includes(keyword)) { score += 20 - depth; break; }
+        const findTarget = () => {
+          const candidates = [...document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')].filter(visible);
+          const scored = candidates.map(element => {
+            const own = normalize(element.innerText || element.value || element.getAttribute('aria-label'));
+            if (!own.includes(wanted)) return null;
+            let score = 0;
+            if (keyword) {
+              let node = element;
+              for (let depth = 0; depth < 7 && node; depth++, node = node.parentElement) {
+                if (normalize(node.textContent).includes(keyword)) { score += 20 - depth; break; }
+              }
+              if (!score) return null;
             }
-            if (!score) return null;
-          }
-          if (/售罄|抢光|已结束|coming|disabled/.test(own)) score -= 50;
-          return { element, score, text: own.slice(0, 80) };
-        }).filter(Boolean).sort((a, b) => b.score - a.score);
-        const target = scored[0];
-        if (!target) return { found: false };
-        target.element.setAttribute('data-qoder-seckill-target', marker);
-        target.element.scrollIntoView({ block: 'center', inline: 'center' });
-        return { found: true, text: target.text };
-      }, { buttonText: task.buttonText, productKeyword: task.productKeyword || '', marker });
+            if (/售罄|抢光|已结束|coming|disabled/.test(own)) score -= 50;
+            return { element, score, text: own.slice(0, 80) };
+          }).filter(Boolean).sort((a, b) => b.score - a.score);
+          const target = scored[0];
+          if (!target) return null;
+          target.element.setAttribute('data-qoder-seckill-target', marker);
+          target.element.scrollIntoView({ block: 'center', inline: 'center' });
+          return { found: true, text: target.text };
+        };
+        const immediate = findTarget();
+        if (immediate) return resolve(immediate);
+        let settled = false;
+        let observer = null;
+        let intervalId = null;
+        let timerId = null;
+        const done = value => {
+          if (settled) return;
+          settled = true;
+          observer?.disconnect();
+          clearInterval(intervalId);
+          clearTimeout(timerId);
+          resolve(value);
+        };
+        const check = () => {
+          const hit = findTarget();
+          if (hit) done(hit);
+        };
+        if (document.body || document.documentElement) {
+          observer = new MutationObserver(check);
+          observer.observe(document.body || document.documentElement, {
+            childList: true, subtree: true, attributes: true,
+            attributeFilter: ['disabled', 'aria-disabled', 'class', 'style'],
+          });
+        }
+        intervalId = setInterval(check, 25);
+        timerId = setTimeout(() => done({ found: false }), sliceMs);
+      }), { buttonText: task.buttonText, productKeyword: task.productKeyword || '', marker, sliceMs });
       if (result.found) {
+        if (race?.claimed) throw new Error('RACE_LOST');
+        if (race) race.claimed = true;
         try {
-          await page.locator(`[data-qoder-seckill-target="${marker}"]`).click({ timeout: 3000 });
-          return result;
+          await page.locator(`[data-qoder-seckill-target="${marker}"]`).click({ timeout: 2000 });
+          return { ...result, strategy: options.strategy || 'unlock' };
         } finally {
           await page.locator(`[data-qoder-seckill-target="${marker}"]`).evaluateAll(elements => elements.forEach(element => element.removeAttribute('data-qoder-seckill-target'))).catch(() => {});
         }
       }
       if (refreshIndex < refreshPoints.length && adjustedNow() >= refreshPoints[refreshIndex]) {
         refreshIndex++;
-        event('browser', `任务 ${task.name} 按钮暂未出现，执行到点补充刷新`, task.id);
+        event('browser', `任务 ${task.name} 的${options.strategy === 'refresh' ? '刷新页面' : '解锁页面'}按钮暂未出现，执行兜底补充刷新`, task.id);
         await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
-        continue;
       }
-      await page.waitForTimeout(120);
     }
     throw new Error(`等待 ${task.waitButtonMs / 1000} 秒后仍未找到可点击的购买按钮`);
   }
@@ -359,7 +406,8 @@ module.exports = function createBrowserMode(deps) {
         const visible = element => {
           const rect = element.getBoundingClientRect();
           const style = getComputedStyle(element);
-          return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && !element.disabled;
+          const cls = typeof element.className === 'string' ? element.className : '';
+          return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && !element.disabled && element.getAttribute('aria-disabled') !== 'true' && !/\b(?:disabled|is-disabled|ant-btn-disabled|next-btn-disabled)\b/i.test(cls);
         };
         const candidates = [...document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')].filter(visible);
         const matches = candidates.map(element => {
@@ -377,20 +425,23 @@ module.exports = function createBrowserMode(deps) {
       }, { buttonText: task.confirmButtonText, marker });
       if (result.found) {
         try {
-          await page.locator(`[data-qoder-confirm-target="${marker}"]`).click({ timeout: 3000 });
+          await page.locator(`[data-qoder-confirm-target="${marker}"]`).click({ timeout: 2000 });
           return result;
         } finally {
           await page.locator(`[data-qoder-confirm-target="${marker}"]`).evaluateAll(elements => elements.forEach(element => element.removeAttribute('data-qoder-confirm-target'))).catch(() => {});
         }
       }
-      await page.waitForTimeout(150);
+      await page.waitForTimeout(30);
     }
     return { found: false, timedOut: true };
   }
   async function execute(task) {
     let resource = prepared.get(task.id);
     let tempState = null;
+    let winnerPage = null;
     const requests = [];
+    const capturePromises = [];
+    const strategy = ['auto', 'unlock', 'refresh'].includes(task.browserStrategy) ? task.browserStrategy : 'auto';
     try {
       if (!resource) {
         const provider = await validateBrowserUrl(task.url);
@@ -403,41 +454,109 @@ module.exports = function createBrowserMode(deps) {
         tempState = null;
         const page = await context.newPage();
         page.setDefaultTimeout(15000);
-        resource = { browser, context, page };
+        resource = { browser, context, page, refreshPage: null };
         await page.goto(task.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        if (strategy === 'auto') {
+          resource.refreshPage = await context.newPage();
+          resource.refreshPage.setDefaultTimeout(15000);
+          await resource.refreshPage.goto(task.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        }
       }
-      const { page } = resource;
-      page.on('response', response => {
-        try {
-          const request = response.request();
-          if (request.method() === 'POST' && requests.length < 30) requests.push({ method: 'POST', url: response.url(), status: response.status() });
-        } catch {}
-      });
-      const delayMs = task.fireAt - task.refreshLeadMs - adjustedNow();
-      if (delayMs > 0) await page.waitForTimeout(delayMs);
+      const { context } = resource;
+      const quoteShell = value => `'${String(value).replaceAll("'", "'\\''")}'`;
+      const buildCurl = (request, headers, fallbackCookie) => {
+        const lines = [`curl ${quoteShell(request.url())}`, `  -X ${quoteShell(request.method())}`];
+        let hasCookie = false;
+        for (const [name, value] of Object.entries(headers || {})) {
+          if (/^(?:host|content-length|connection|accept-encoding|transfer-encoding|expect|:authority|:method|:path|:scheme)$/i.test(name)) continue;
+          if (name.toLowerCase() === 'cookie') hasCookie = true;
+          lines.push(`  -H ${quoteShell(`${name}: ${value}`)}`);
+        }
+        if (!hasCookie && fallbackCookie) lines.push(`  -H ${quoteShell(`Cookie: ${fallbackCookie}`)}`);
+        const postData = request.postData();
+        if (postData && postData.length <= 8192) lines.push(`  --data-raw ${quoteShell(postData)}`);
+        return lines.join(' \\\n');
+      };
+      const interestingGetRe = /(?:order|purchase|buy|submit|create|seckill|flash|deal|snatch|settle|trade|confirm|benefit|discount|common-buy)/i;
+      const ignoredAssetRe = /\.(?:js|css|png|jpe?g|gif|svg|webp|woff2?|ttf|ico)(?:\?|$)|(?:mmstat|retcode|beacon|arms-retcode)\./i;
+      const attachCapture = page => {
+        const requestMap = new WeakMap();
+        page.on('request', request => {
+          try {
+            const url = request.url();
+            if (ignoredAssetRe.test(url) || requests.length >= 25) return;
+            const method = request.method();
+            const isPostLike = ['POST', 'PUT', 'PATCH'].includes(method);
+            const isKeyGet = method === 'GET' && interestingGetRe.test(url);
+            if (!isPostLike && !isKeyGet) return;
+            const entry = { method, url, status: null, curl: null };
+            requestMap.set(request, entry);
+            requests.push(entry);
+            const pending = (async () => {
+              const headers = await request.allHeaders().catch(() => request.headers());
+              let fallbackCookie = '';
+              if (!Object.keys(headers || {}).some(name => name.toLowerCase() === 'cookie')) {
+                const cookies = await context.cookies(url).catch(() => []);
+                fallbackCookie = cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
+              }
+              entry.curl = encrypt(buildCurl(request, headers, fallbackCookie));
+            })().catch(() => {});
+            capturePromises.push(pending);
+          } catch {}
+        });
+        page.on('response', response => {
+          try {
+            const entry = requestMap.get(response.request());
+            if (entry) entry.status = response.status();
+          } catch {}
+        });
+      };
+      [resource.page, resource.refreshPage].filter(Boolean).forEach(attachCapture);
+      const delayMs = task.fireAt - adjustedNow();
+      if (delayMs > 0) await resource.page.waitForTimeout(delayMs);
       if (task.status === 'cancelled') throw new Error('任务已取消');
-      event('browser', `任务 ${task.name} 正在刷新活动页`, task.id);
       const reloadStarted = performance.now();
-      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
-      const clicked = await clickWhenReady(page, task);
+      const fallbackRefresh = [task.fireAt + 2000, task.fireAt + 4500];
+      let clicked;
+      if (strategy === 'auto' && resource.refreshPage) {
+        const race = { claimed: false };
+        event('browser', `任务 ${task.name} 同时监控自动解锁页面和到点刷新页面`, task.id);
+        const unlockAttempt = clickWhenReady(resource.page, task, { race, strategy: 'unlock', refreshPoints: [] });
+        const refreshAttempt = (async () => {
+          await resource.refreshPage.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+          return clickWhenReady(resource.refreshPage, task, { race, strategy: 'refresh', refreshPoints: fallbackRefresh });
+        })();
+        clicked = await Promise.any([unlockAttempt, refreshAttempt]);
+        winnerPage = clicked.strategy === 'refresh' ? resource.refreshPage : resource.page;
+      } else if (strategy === 'refresh') {
+        event('browser', `任务 ${task.name} 已到点，立即刷新活动页`, task.id);
+        await resource.page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+        clicked = await clickWhenReady(resource.page, task, { strategy: 'refresh', refreshPoints: fallbackRefresh });
+        winnerPage = resource.page;
+      } else {
+        event('browser', `任务 ${task.name} 已到点，监控按钮自动解锁`, task.id);
+        clicked = await clickWhenReady(resource.page, task, { strategy: 'unlock', refreshPoints: fallbackRefresh });
+        winnerPage = resource.page;
+      }
       const clickElapsedMs = Math.round(performance.now() - reloadStarted);
-      event('browser', `任务 ${task.name} 已点击购买按钮：${clicked.text}`, task.id);
-      const firstStepUrl = page.url();
-      await page.waitForTimeout(400);
-      const confirmation = await clickConfirmButton(page, task, firstStepUrl);
+      event('browser', `任务 ${task.name} 已在${clicked.strategy === 'refresh' ? '刷新页面' : '解锁页面'}点击购买按钮：${clicked.text}`, task.id);
+      const firstStepUrl = winnerPage.url();
+      await winnerPage.waitForTimeout(400);
+      const confirmation = await clickConfirmButton(winnerPage, task, firstStepUrl);
       const confirmElapsedMs = Math.round(performance.now() - reloadStarted);
       if (confirmation.found) event('browser', `任务 ${task.name} 已点击第二步按钮：${confirmation.text}`, task.id);
       else if (confirmation.timedOut) event('browser', `任务 ${task.name} 未找到第二步按钮，继续检查页面结果`, task.id);
-      await page.waitForTimeout(4000);
+      await winnerPage.waitForTimeout(4000);
       if (task.status === 'cancelled') throw new Error('任务已取消');
+      await Promise.allSettled(capturePromises);
       const screenshotDir = path.join(dataDir, 'screenshots');
       fs.mkdirSync(screenshotDir, { recursive: true, mode: 0o700 });
       const screenshot = path.join(screenshotDir, `${task.id}.png`);
-      await page.screenshot({ path: screenshot, fullPage: false, type: 'png' });
+      await winnerPage.screenshot({ path: screenshot, fullPage: false, type: 'png' });
       fs.chmodSync(screenshot, 0o600);
-      const finalUrl = page.url();
-      const title = await page.title();
-      const text = (await page.locator('body').innerText({ timeout: 5000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 1500);
+      const finalUrl = winnerPage.url();
+      const title = await winnerPage.title();
+      const text = (await winnerPage.locator('body').innerText({ timeout: 5000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 1500);
       const orderLike = /order|pay|checkout|confirm|billing|待支付|立即支付|确认订单|支付订单/.test(`${finalUrl} ${title} ${text}`);
       task.screenshot = path.basename(screenshot);
       task.status = orderLike ? 'accepted' : 'clicked';
@@ -447,20 +566,24 @@ module.exports = function createBrowserMode(deps) {
         finalUrl, title, textPreview: text, requests,
         timings: { clickElapsedMs, confirmElapsedMs },
         clickedSteps: confirmation.found ? 2 : 1,
+        browserStrategy: strategy,
+        winningStrategy: clicked.strategy,
         confirmStatus: confirmation.found ? 'clicked' : confirmation.navigated ? 'navigated' : confirmation.skipped ? 'skipped' : 'not_found',
       };
     } catch (err) {
+      await Promise.allSettled(capturePromises);
       if (task.status !== 'cancelled') {
         task.status = 'failed';
         task.error = err.message;
-        task.result = { label: '浏览器任务失败', detail: err.message, requests };
+        task.result = { label: '浏览器任务失败', detail: err.message, requests, browserStrategy: strategy };
       }
-      if (resource?.page && !resource.page.isClosed() && task.status !== 'cancelled') {
+      const screenshotPage = winnerPage || resource?.page;
+      if (screenshotPage && !screenshotPage.isClosed() && task.status !== 'cancelled') {
         try {
           const screenshotDir = path.join(dataDir, 'screenshots');
           fs.mkdirSync(screenshotDir, { recursive: true, mode: 0o700 });
           const screenshot = path.join(screenshotDir, `${task.id}.png`);
-          await resource.page.screenshot({ path: screenshot, fullPage: false, type: 'png' });
+          await screenshotPage.screenshot({ path: screenshot, fullPage: false, type: 'png' });
           fs.chmodSync(screenshot, 0o600);
           task.screenshot = path.basename(screenshot);
         } catch {}
